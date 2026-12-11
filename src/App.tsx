@@ -1155,9 +1155,11 @@ export default function App() {
             </button>
             <button
               onClick={() => setKioskMode(!kioskMode)}
-              className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+              className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200 cursor-pointer"
+              title="Toggle Full-Width Kiosk Arena"
             >
-              <Maximize2 className="w-4 h-4 text-sky-400" />
+              <Maximize2 className="w-3.5 h-3.5 text-sky-400" />
+              {kioskMode ? 'Compact' : 'Expand'}
             </button>
           </div>
         </div>
