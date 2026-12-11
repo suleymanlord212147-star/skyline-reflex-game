@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import { playFinish, playHit, playMiss, playPowerup, playShockwave } from './audio';
 
-type GameMode = 'flick' | 'reaction' | 'defense';
+type GameMode = 'arena' | 'flick' | 'reaction' | 'defense';
 type Phase = 'idle' | 'playing' | 'summary';
 type Difficulty = 'standard' | 'pro' | 'challenger';
 type CrosshairStyle = 'cross' | 'dot' | 'ring';
@@ -75,6 +75,22 @@ interface LaserBeam {
   color: string;
 }
 
+interface Bullet {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  fromPlayer: boolean;
+  color: string;
+}
+
+interface PickupOrb {
+  x: number;
+  y: number;
+  vy: number;
+  kind: 'spread' | 'shield' | 'overclock';
+}
+
 interface FloatingText {
   x: number;
   y: number;
@@ -100,7 +116,7 @@ function computeRank(score: number): string {
 }
 
 export default function App() {
-  const [mode, setMode] = useState<GameMode>('flick');
+  const [mode, setMode] = useState<GameMode>('arena');
   const [difficulty, setDifficulty] = useState<Difficulty>('pro');
   const [crosshair, setCrosshair] = useState<CrosshairStyle>('cross');
   const [phase, setPhase] = useState<Phase>('idle');
@@ -167,6 +183,15 @@ export default function App() {
     reactReadyAt: 0,
     reactRound: 0,
     reactWaiting: false,
+    shipX: 480,
+    shipY: 500,
+    shipHp: 3,
+    spreadUntil: 0,
+    lastShotAt: 0,
+    bullets: [] as Bullet[],
+    pickups: [] as PickupOrb[],
+    boss: null as null | { x: number; y: number; vx: number; hp: number; maxHp: number; lastFire: number },
+    bossSpawned: false,
   });
 
   const saveScore = (finalScore: number, finalHits: number, finalShots: number, reacts: number[]) => {
@@ -242,6 +267,11 @@ export default function App() {
       }
     }
     st.targets = survivors;
+    st.bullets = st.bullets.filter((b) => b.fromPlayer);
+    if (st.boss) {
+      st.boss.hp = Math.max(0, st.boss.hp - 8);
+      st.popups.push({ x: st.boss.x, y: st.boss.y, text: 'EMP -8 HP!', color: '#38bdf8', life: 1 });
+    }
     if (cleared > 0) {
       setHits(st.hits);
       setScore(st.score);
@@ -251,7 +281,7 @@ export default function App() {
   const startGame = (chosenMode: GameMode = mode) => {
     setMode(chosenMode);
     const now = performance.now();
-    const duration = chosenMode === 'defense' ? 35000 : 30000;
+    const duration = chosenMode === 'arena' ? 45000 : chosenMode === 'defense' ? 35000 : 30000;
     const st = stateRef.current;
     st.phase = 'playing';
     st.mode = chosenMode;
@@ -267,6 +297,15 @@ export default function App() {
     st.ripples = [];
     st.lasers = [];
     st.popups = [];
+    st.bullets = [];
+    st.pickups = [];
+    st.boss = null;
+    st.bossSpawned = false;
+    st.shipX = 480;
+    st.shipY = 500;
+    st.shipHp = 3;
+    st.spreadUntil = 0;
+    st.lastShotAt = 0;
     st.endTime = now + duration;
     st.lastSpawn = 0;
     st.coreHp = 100;
@@ -298,12 +337,18 @@ export default function App() {
     st.ripples = [];
     st.particles = [];
     st.popups = [];
+    st.bullets = [];
+    st.pickups = [];
+    st.boss = null;
     setPhase('idle');
     setPlayerTag('');
     setScore(0);
     setCombo(1);
     setHits(0);
     setShots(0);
+    setEmpCharge(100);
+    setOverclockLeft(0);
+    setTimeLeft(mode === 'arena' ? 45 : mode === 'defense' ? 35 : 30);
   };
 
   // Keyboard SPACE for EMP Shockwave
@@ -393,7 +438,235 @@ export default function App() {
             const speedMult = st.difficulty === 'challenger' ? 1.35 : st.difficulty === 'pro' ? 1.1 : 0.9;
             const slowFactor = st.overclockUntil > now ? 0.55 : 1.0;
 
-            if (st.mode === 'flick') {
+            if (st.mode === 'arena') {
+              // Smoothly steer Cyber-Interceptor toward mouse
+              st.shipX += (mouseRef.current.x - st.shipX) * 0.24;
+              st.shipY += (Math.max(180, mouseRef.current.y) - st.shipY) * 0.24;
+
+              // Auto-fire plasma bolts
+              const fireCd = st.overclockUntil > now ? 115 : 165;
+              if (now - st.lastShotAt > fireCd) {
+                st.lastShotAt = now;
+                const spread = st.spreadUntil > now;
+                st.bullets.push({ x: st.shipX - 10, y: st.shipY - 18, vx: 0, vy: -10, fromPlayer: true, color: '#38bdf8' });
+                st.bullets.push({ x: st.shipX + 10, y: st.shipY - 18, vx: 0, vy: -10, fromPlayer: true, color: '#38bdf8' });
+                if (spread) {
+                  st.bullets.push({ x: st.shipX, y: st.shipY - 22, vx: -2.6, vy: -9.6, fromPlayer: true, color: '#facc15' });
+                  st.bullets.push({ x: st.shipX, y: st.shipY - 22, vx: 2.6, vy: -9.6, fromPlayer: true, color: '#facc15' });
+                }
+              }
+
+              // Spawn squadrons
+              if (now - st.lastSpawn > Math.round(700 / speedMult)) {
+                st.lastSpawn = now;
+                const isHeavy = Math.random() < 0.25;
+                st.targets.push({
+                  id: st.nextId++,
+                  kind: isHeavy ? 'heavy' : 'standard',
+                  x: 70 + Math.random() * (W - 140),
+                  y: -25,
+                  r: isHeavy ? 25 : 19,
+                  hp: isHeavy ? 2 : 1,
+                  maxHp: isHeavy ? 2 : 1,
+                  vx: (Math.random() - 0.5) * 2.4 * speedMult,
+                  vy: (1.5 + Math.random() * 1.4) * speedMult,
+                  born: now,
+                  ttl: 15000,
+                  color: isHeavy ? '#f43f5e' : '#f97316',
+                });
+              }
+
+              // Spawn CORE TITAN Boss when <= 31s remaining (14s in)
+              if (!st.bossSpawned && remMs <= 31000) {
+                st.bossSpawned = true;
+                st.boss = { x: W / 2, y: 90, vx: 2.4 * speedMult, hp: 38, maxHp: 38, lastFire: now };
+                st.popups.push({ x: W / 2, y: 140, text: 'WARNING: CORE TITAN!', color: '#f43f5e', life: 1.5 });
+              }
+
+              // Update Boss
+              if (st.boss) {
+                const b = st.boss;
+                b.x += b.vx;
+                if (b.x < 100 || b.x > W - 100) b.vx *= -1;
+                if (now - b.lastFire > 1250) {
+                  b.lastFire = now;
+                  for (const ang of [-0.4, 0, 0.4]) {
+                    st.bullets.push({
+                      x: b.x,
+                      y: b.y + 34,
+                      vx: Math.sin(ang) * 4.2,
+                      vy: Math.cos(ang) * 4.2,
+                      fromPlayer: false,
+                      color: '#fb7185',
+                    });
+                  }
+                }
+                // Draw Boss + HP bar
+                ctx.beginPath();
+                ctx.moveTo(b.x, b.y - 36);
+                ctx.lineTo(b.x + 56, b.y);
+                ctx.lineTo(b.x + 32, b.y + 34);
+                ctx.lineTo(b.x - 32, b.y + 34);
+                ctx.lineTo(b.x - 56, b.y);
+                ctx.closePath();
+                ctx.fillStyle = 'rgba(244, 63, 94, 0.25)';
+                ctx.fill();
+                ctx.lineWidth = 3;
+                ctx.strokeStyle = '#f43f5e';
+                ctx.stroke();
+
+                // Boss HP bar
+                ctx.fillStyle = '#0f172a';
+                ctx.fillRect(W / 2 - 140, 14, 280, 12);
+                ctx.fillStyle = '#f43f5e';
+                ctx.fillRect(W / 2 - 140, 14, 280 * (b.hp / b.maxHp), 12);
+                ctx.fillStyle = '#ffffff';
+                ctx.font = 'bold 10px Inter, sans-serif';
+                ctx.textAlign = 'center';
+                ctx.fillText(`CORE TITAN (${b.hp}/${b.maxHp})`, W / 2, 24);
+              }
+
+              // Update enemies
+              const aliveEnemies: TargetNode[] = [];
+              for (const t of st.targets) {
+                t.x += t.vx;
+                t.y += t.vy;
+                if (t.x < 30 || t.x > W - 30) t.vx *= -1;
+                if (Math.hypot(t.x - st.shipX, t.y - st.shipY) < t.r + 16) {
+                  st.shipHp -= 1;
+                  st.shake = 12;
+                  playMiss(muted);
+                  st.popups.push({ x: st.shipX, y: st.shipY - 22, text: 'SHIELD HIT!', color: '#f43f5e', life: 1 });
+                  if (st.shipHp <= 0) finishGame();
+                  continue;
+                }
+                if (t.y < H + 30) aliveEnemies.push(t);
+              }
+              st.targets = aliveEnemies;
+
+              // Update bullets & collisions
+              const nextBullets: Bullet[] = [];
+              for (const b of st.bullets) {
+                b.x += b.vx;
+                b.y += b.vy;
+                if (b.y < -20 || b.y > H + 20) continue;
+                let consumed = false;
+                if (b.fromPlayer) {
+                  for (let i = st.targets.length - 1; i >= 0; i--) {
+                    const t = st.targets[i];
+                    if (Math.hypot(b.x - t.x, b.y - t.y) < t.r + 6) {
+                      consumed = true;
+                      t.hp -= 1;
+                      if (t.hp <= 0) {
+                        st.targets.splice(i, 1);
+                        st.hits += 1;
+                        st.shots += 1;
+                        st.combo = Math.min(5, st.combo + 1);
+                        st.maxCombo = Math.max(st.maxCombo, st.combo);
+                        const pts = (t.kind === 'heavy' ? 220 : 120) * st.combo * (st.overclockUntil > now ? 2 : 1);
+                        st.score += pts;
+                        setHits(st.hits);
+                        setShots(st.shots);
+                        setCombo(st.combo);
+                        setMaxCombo(st.maxCombo);
+                        setScore(st.score);
+                        playHit(muted, t.kind === 'heavy', st.combo);
+                        st.popups.push({ x: t.x, y: t.y, text: `+${pts}`, color: '#38bdf8', life: 0.9 });
+                        if (Math.random() < 0.22) {
+                          const kinds: PickupOrb['kind'][] = ['spread', 'overclock', 'shield'];
+                          st.pickups.push({ x: t.x, y: t.y, vy: 2.0, kind: kinds[Math.floor(Math.random() * kinds.length)] });
+                        }
+                      }
+                      break;
+                    }
+                  }
+                  if (!consumed && st.boss && Math.hypot(b.x - st.boss.x, b.y - st.boss.y) < 46) {
+                    consumed = true;
+                    st.boss.hp -= 1;
+                    st.score += 45 * st.combo;
+                    setScore(st.score);
+                    if (st.boss.hp <= 0) {
+                      const bx = st.boss.x;
+                      const by = st.boss.y;
+                      st.boss = null;
+                      st.score += 2500;
+                      st.shake = 14;
+                      setScore(st.score);
+                      playShockwave(muted);
+                      st.ripples.push({ x: bx, y: by, r: 20, maxR: 380, life: 1, color: '#facc15' });
+                      st.popups.push({ x: bx, y: by, text: 'BOSS CLEAR +2500!', color: '#facc15', life: 1.4 });
+                    }
+                  }
+                } else if (Math.hypot(b.x - st.shipX, b.y - st.shipY) < 16) {
+                  consumed = true;
+                  st.shipHp -= 1;
+                  st.shake = 12;
+                  playMiss(muted);
+                  if (st.shipHp <= 0) finishGame();
+                }
+                if (!consumed) {
+                  nextBullets.push(b);
+                  ctx.fillStyle = b.color;
+                  ctx.beginPath();
+                  ctx.arc(b.x, b.y, b.fromPlayer ? 3.5 : 5.5, 0, Math.PI * 2);
+                  ctx.fill();
+                }
+              }
+              st.bullets = nextBullets;
+
+              // Pickups
+              const nextPickups: PickupOrb[] = [];
+              for (const pk of st.pickups) {
+                pk.y += pk.vy;
+                if (Math.hypot(pk.x - st.shipX, pk.y - st.shipY) < 26) {
+                  playPowerup(muted);
+                  if (pk.kind === 'spread') {
+                    st.spreadUntil = now + 6000;
+                    st.popups.push({ x: st.shipX, y: st.shipY - 24, text: '3X SPREAD!', color: '#facc15', life: 1.1 });
+                  } else if (pk.kind === 'overclock') {
+                    st.overclockUntil = now + 5000;
+                    st.popups.push({ x: st.shipX, y: st.shipY - 24, text: '2X OVERCLOCK!', color: '#facc15', life: 1.1 });
+                  } else {
+                    st.shipHp = Math.min(4, st.shipHp + 1);
+                    st.popups.push({ x: st.shipX, y: st.shipY - 24, text: '+1 SHIELD!', color: '#22c55e', life: 1.1 });
+                  }
+                  continue;
+                }
+                if (pk.y < H + 20) {
+                  nextPickups.push(pk);
+                  ctx.beginPath();
+                  ctx.arc(pk.x, pk.y, 13, 0, Math.PI * 2);
+                  ctx.fillStyle = pk.kind === 'shield' ? '#22c55e44' : '#facc1544';
+                  ctx.fill();
+                  ctx.strokeStyle = pk.kind === 'shield' ? '#22c55e' : '#facc15';
+                  ctx.lineWidth = 2;
+                  ctx.stroke();
+                  ctx.fillStyle = '#ffffff';
+                  ctx.font = 'bold 9px Inter, sans-serif';
+                  ctx.textAlign = 'center';
+                  ctx.fillText(pk.kind === 'shield' ? '+HP' : pk.kind === 'spread' ? '3X' : '2X', pk.x, pk.y + 3);
+                }
+              }
+              st.pickups = nextPickups;
+
+              // Draw Player Cyber-Interceptor Ship + Shield Pips
+              ctx.beginPath();
+              ctx.moveTo(st.shipX, st.shipY - 22);
+              ctx.lineTo(st.shipX + 18, st.shipY + 14);
+              ctx.lineTo(st.shipX, st.shipY + 6);
+              ctx.lineTo(st.shipX - 18, st.shipY + 14);
+              ctx.closePath();
+              ctx.fillStyle = st.overclockUntil > now ? '#facc15' : '#38bdf8';
+              ctx.fill();
+              ctx.strokeStyle = '#ffffff';
+              ctx.lineWidth = 2;
+              ctx.stroke();
+
+              for (let h = 0; h < st.shipHp; h++) {
+                ctx.fillStyle = '#22c55e';
+                ctx.fillRect(16 + h * 22, H - 24, 16, 8);
+              }
+            } else if (st.mode === 'flick') {
               const spawnInterval = Math.round(420 / speedMult);
               if (st.targets.length < 4 && now - st.lastSpawn > spawnInterval) {
                 st.lastSpawn = now;
@@ -665,6 +938,13 @@ export default function App() {
   const handleCanvasClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const st = stateRef.current;
     if (st.phase !== 'playing') return;
+    if (st.mode === 'arena') {
+      // Manual click fires an instant twin plasma burst without MISS penalty
+      st.bullets.push({ x: st.shipX - 10, y: st.shipY - 22, vx: -0.8, vy: -11, fromPlayer: true, color: '#22d3ee' });
+      st.bullets.push({ x: st.shipX + 10, y: st.shipY - 22, vx: 0.8, vy: -11, fromPlayer: true, color: '#22d3ee' });
+      playHit(muted, false, 1);
+      return;
+    }
     const canvas = canvasRef.current;
     if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
@@ -874,6 +1154,7 @@ export default function App() {
           <div className="bg-[#0d1424] border border-slate-800 rounded-2xl p-3 flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap gap-2">
               {[
+                { id: 'arena', label: 'Skyline Arena (Boss)', icon: Flame },
                 { id: 'flick', label: 'Flick-Shot Precision', icon: Crosshair },
                 { id: 'reaction', label: 'Reaction Flash (ms)', icon: Zap },
                 { id: 'defense', label: 'Skyward Core Defense', icon: Shield },
@@ -954,7 +1235,7 @@ export default function App() {
                 </div>
                 <h2 className="text-3xl font-extrabold text-white">Skyline Reflex: Overdrive</h2>
                 <p className="text-xs text-slate-300 max-w-lg">
-                  Hit cyan drones, crack armored diamonds, snag <strong>2X OVERCLOCK</strong> & <strong>NOVA</strong> orbs, and press <strong>SPACE</strong> to unleash an EMP shockwave.
+                  Steer your interceptor or lock onto drones, snag <strong>3X SPREAD / 2X OVERCLOCK</strong> orbs, defeat the <strong>CORE TITAN</strong> boss, and press <strong>SPACE</strong> for EMP shockwave!
                 </p>
                 <button
                   onClick={() => startGame(mode)}
