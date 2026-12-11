@@ -149,6 +149,7 @@ export default function App() {
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const mouseRef = useRef<{ x: number; y: number }>({ x: 480, y: 300 });
+  const hudCacheRef = useRef<{ t: number; oc: number; emp: number }>({ t: -1, oc: -1, emp: -1 });
   const starsRef = useRef(
     Array.from({ length: 65 }).map(() => ({
       x: Math.random() * 960,
@@ -427,9 +428,23 @@ export default function App() {
 
           if (st.phase === 'playing') {
             const remMs = Math.max(0, st.endTime - now);
-            setTimeLeft(Math.ceil(remMs / 1000));
-            setOverclockLeft(Math.max(0, Math.ceil((st.overclockUntil - now) / 1000)));
-            setEmpCharge(Math.min(100, Math.round(100 - Math.max(0, st.empReadyAt - now) / 80)));
+            const nextT = Math.ceil(remMs / 1000);
+            const nextOc = Math.max(0, Math.ceil((st.overclockUntil - now) / 1000));
+            const nextEmp = Math.min(100, Math.round(100 - Math.max(0, st.empReadyAt - now) / 80));
+            if (hudCacheRef.current.t !== nextT) {
+              hudCacheRef.current.t = nextT;
+              setTimeLeft(nextT);
+            }
+            if (hudCacheRef.current.oc !== nextOc) {
+              hudCacheRef.current.oc = nextOc;
+              setOverclockLeft(nextOc);
+            }
+            if (Math.abs(hudCacheRef.current.emp - nextEmp) >= 4 || nextEmp === 100 || nextEmp === 0) {
+              if (hudCacheRef.current.emp !== nextEmp) {
+                hudCacheRef.current.emp = nextEmp;
+                setEmpCharge(nextEmp);
+              }
+            }
 
             if (remMs <= 0 && st.mode !== 'reaction') {
               finishGame();
@@ -439,9 +454,9 @@ export default function App() {
             const slowFactor = st.overclockUntil > now ? 0.55 : 1.0;
 
             if (st.mode === 'arena') {
-              // Smoothly steer Cyber-Interceptor toward mouse
-              st.shipX += (mouseRef.current.x - st.shipX) * 0.24;
-              st.shipY += (Math.max(180, mouseRef.current.y) - st.shipY) * 0.24;
+              // Snappy Cyber-Interceptor steering toward mouse
+              st.shipX += (mouseRef.current.x - st.shipX) * 0.72;
+              st.shipY += (Math.max(140, mouseRef.current.y) - st.shipY) * 0.72;
 
               // Auto-fire plasma bolts
               const fireCd = st.overclockUntil > now ? 115 : 165;
@@ -872,8 +887,8 @@ export default function App() {
             }
           }
 
-          // Particles
-          st.particles = st.particles.filter((p) => p.life > 0);
+          // Particles (capped at 60 for old-laptop 60 FPS smoothness)
+          st.particles = st.particles.filter((p) => p.life > 0).slice(-60);
           for (const p of st.particles) {
             p.x += p.vx;
             p.y += p.vy;
