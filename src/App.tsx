@@ -170,7 +170,7 @@ export default function App() {
   });
 
   const saveScore = (finalScore: number, finalHits: number, finalShots: number, reacts: number[]) => {
-    const acc = finalShots > 0 ? Math.round((finalHits / finalShots) * 100) : 100;
+    const acc = finalShots > 0 ? Math.min(100, Math.round((finalHits / finalShots) * 100)) : 100;
     const avg = reacts.length > 0 ? Math.round(reacts.reduce((a, b) => a + b, 0) / reacts.length) : 0;
     const entry: LeaderboardEntry = {
       id: `${Date.now()}`,
@@ -791,7 +791,7 @@ export default function App() {
     }
   };
 
-  const accuracy = shots > 0 ? Math.round((hits / shots) * 100) : 100;
+  const accuracy = shots > 0 ? Math.min(100, Math.round((hits / shots) * 100)) : 100;
   const speedScore = avgMs > 0 ? Math.max(20, Math.min(100, Math.round(125 - avgMs / 4.5))) : 75;
   const comboScore = Math.min(100, maxCombo * 20);
 
