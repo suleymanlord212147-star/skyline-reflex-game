@@ -291,7 +291,13 @@ export default function App() {
   };
 
   const resetForNextPlayer = () => {
-    stateRef.current.phase = 'idle';
+    const st = stateRef.current;
+    st.phase = 'idle';
+    st.targets = [];
+    st.lasers = [];
+    st.ripples = [];
+    st.particles = [];
+    st.popups = [];
     setPhase('idle');
     setPlayerTag('');
     setScore(0);
@@ -525,10 +531,12 @@ export default function App() {
             }
           }
 
-          // Draw Laser Tracer Beams
+          // Draw Laser Tracer Beams (fade out cleanly in ~180ms)
           st.lasers = st.lasers.filter((l) => l.life > 0);
           for (const l of st.lasers) {
-            ctx.globalAlpha = l.life;
+            l.life -= 0.09;
+            if (l.life <= 0) continue;
+            ctx.globalAlpha = Math.max(0, l.life);
             ctx.strokeStyle = l.color;
             ctx.lineWidth = 3 * l.life;
             ctx.beginPath();
@@ -618,31 +626,19 @@ export default function App() {
           }
           ctx.globalAlpha = 1;
 
-          // Custom Esports Crosshair
-          if (st.phase === 'playing') {
+          // Highlight selected crosshair style around hardware cursor only when hovering canvas
+          if (st.phase === 'playing' && crosshair !== 'cross') {
             const { x: mx, y: my } = mouseRef.current;
             ctx.strokeStyle = st.overclockUntil > now ? '#facc15' : '#38bdf8';
-            ctx.lineWidth = 2;
+            ctx.lineWidth = 1.8;
             if (crosshair === 'dot') {
               ctx.beginPath();
-              ctx.arc(mx, my, 4, 0, Math.PI * 2);
+              ctx.arc(mx, my, 3.5, 0, Math.PI * 2);
               ctx.fillStyle = '#38bdf8';
               ctx.fill();
             } else if (crosshair === 'ring') {
               ctx.beginPath();
-              ctx.arc(mx, my, 12, 0, Math.PI * 2);
-              ctx.stroke();
-              ctx.fillRect(mx - 1.5, my - 1.5, 3, 3);
-            } else {
-              ctx.beginPath();
-              ctx.moveTo(mx - 10, my);
-              ctx.lineTo(mx - 4, my);
-              ctx.moveTo(mx + 4, my);
-              ctx.lineTo(mx + 10, my);
-              ctx.moveTo(mx, my - 10);
-              ctx.lineTo(mx, my - 4);
-              ctx.moveTo(mx, my + 4);
-              ctx.lineTo(mx, my + 10);
+              ctx.arc(mx, my, 13, 0, Math.PI * 2);
               ctx.stroke();
             }
           }
@@ -941,7 +937,7 @@ export default function App() {
                 e.preventDefault();
                 triggerEmpShockwave();
               }}
-              className={`w-full h-full block ${phase === 'playing' ? 'cursor-none' : 'cursor-crosshair'}`}
+              className="w-full h-full block cursor-crosshair"
             />
 
             {phase === 'playing' && mode === 'reaction' && (
