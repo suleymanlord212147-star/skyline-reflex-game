@@ -6,21 +6,26 @@ import {
   Play,
   RotateCcw,
   Shield,
+  Sparkles,
   Trophy,
   UserPlus,
   Volume2,
   VolumeX,
   Zap,
 } from 'lucide-react';
-import { playFinish, playHit, playMiss } from './audio';
+import { playFinish, playHit, playMiss, playPowerup, playShockwave } from './audio';
 
 type GameMode = 'flick' | 'reaction' | 'defense';
 type Phase = 'idle' | 'playing' | 'summary';
+type Difficulty = 'standard' | 'pro' | 'challenger';
+type CrosshairStyle = 'cross' | 'dot' | 'ring';
+type TargetKind = 'standard' | 'dasher' | 'heavy' | 'overclock' | 'nova';
 
 interface LeaderboardEntry {
   id: string;
   tag: string;
   mode: GameMode;
+  difficulty: Difficulty;
   score: number;
   accuracy: number;
   avgMs: number;
@@ -30,9 +35,12 @@ interface LeaderboardEntry {
 
 interface TargetNode {
   id: number;
+  kind: TargetKind;
   x: number;
   y: number;
   r: number;
+  hp: number;
+  maxHp: number;
   vx: number;
   vy: number;
   born: number;
@@ -49,6 +57,24 @@ interface Particle {
   color: string;
 }
 
+interface Ripple {
+  x: number;
+  y: number;
+  r: number;
+  maxR: number;
+  life: number;
+  color: string;
+}
+
+interface LaserBeam {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  life: number;
+  color: string;
+}
+
 interface FloatingText {
   x: number;
   y: number;
@@ -57,28 +83,31 @@ interface FloatingText {
   life: number;
 }
 
-const STORAGE_KEY = 'skyline_reflex_booth_leaderboard_v1';
+const STORAGE_KEY = 'skyline_reflex_booth_leaderboard_v2';
 
 const SEED_SCORES: LeaderboardEntry[] = [
-  { id: 's1', tag: 'C9X', mode: 'flick', score: 4250, accuracy: 94, avgMs: 245, rank: 'CHALLENGER', ts: 1 },
-  { id: 's2', tag: 'OXY', mode: 'flick', score: 3820, accuracy: 91, avgMs: 268, rank: 'RADIANT', ts: 2 },
-  { id: 's3', tag: 'BLZ', mode: 'defense', score: 3100, accuracy: 88, avgMs: 310, rank: 'PRO', ts: 3 },
-  { id: 's4', tag: 'JBR', mode: 'reaction', score: 2650, accuracy: 100, avgMs: 212, rank: 'RADIANT', ts: 4 },
+  { id: 's1', tag: 'C9X', mode: 'flick', difficulty: 'challenger', score: 6450, accuracy: 95, avgMs: 228, rank: 'CHALLENGER', ts: 1 },
+  { id: 's2', tag: 'OXY', mode: 'flick', difficulty: 'pro', score: 5120, accuracy: 92, avgMs: 254, rank: 'RADIANT', ts: 2 },
+  { id: 's3', tag: 'BLZ', mode: 'defense', difficulty: 'pro', score: 4180, accuracy: 89, avgMs: 295, rank: 'RADIANT', ts: 3 },
+  { id: 's4', tag: 'JBR', mode: 'reaction', difficulty: 'standard', score: 3150, accuracy: 100, avgMs: 204, rank: 'PRO', ts: 4 },
 ];
 
 function computeRank(score: number): string {
-  if (score >= 4000) return 'CHALLENGER';
-  if (score >= 2800) return 'RADIANT';
-  if (score >= 1600) return 'PRO';
+  if (score >= 6000) return 'CHALLENGER';
+  if (score >= 4000) return 'RADIANT';
+  if (score >= 2200) return 'PRO';
   return 'ACADEMY';
 }
 
 export default function App() {
   const [mode, setMode] = useState<GameMode>('flick');
+  const [difficulty, setDifficulty] = useState<Difficulty>('pro');
+  const [crosshair, setCrosshair] = useState<CrosshairStyle>('cross');
   const [phase, setPhase] = useState<Phase>('idle');
   const [playerTag, setPlayerTag] = useState('PLY');
   const playerTagRef = useRef('PLY');
   playerTagRef.current = playerTag;
+
   const [muted, setMuted] = useState(false);
   const [kioskMode, setKioskMode] = useState(false);
 
@@ -90,7 +119,8 @@ export default function App() {
   const [shots, setShots] = useState(0);
   const [timeLeft, setTimeLeft] = useState(30);
   const [avgMs, setAvgMs] = useState(0);
-  const [coreHp, setCoreHp] = useState(100);
+  const [overclockLeft, setOverclockLeft] = useState(0);
+  const [empCharge, setEmpCharge] = useState(100);
   const [reactionBanner, setReactionBanner] = useState<string>('WAIT FOR CYAN SIGNAL...');
 
   const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>(() => {
@@ -102,41 +132,38 @@ export default function App() {
   });
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const stateRef = useRef<{
-    phase: Phase;
-    mode: GameMode;
-    score: number;
-    combo: number;
-    maxCombo: number;
-    hits: number;
-    shots: number;
-    reactionTimes: number[];
-    targets: TargetNode[];
-    particles: Particle[];
-    popups: FloatingText[];
-    nextId: number;
-    endTime: number;
-    lastSpawn: number;
-    coreHp: number;
-    reactReadyAt: number;
-    reactRound: number;
-    reactWaiting: boolean;
-  }>({
-    phase: 'idle',
-    mode: 'flick',
+  const mouseRef = useRef<{ x: number; y: number }>({ x: 480, y: 300 });
+  const starsRef = useRef(
+    Array.from({ length: 65 }).map(() => ({
+      x: Math.random() * 960,
+      y: Math.random() * 600,
+      s: 0.6 + Math.random() * 1.8,
+      v: 0.18 + Math.random() * 0.45,
+    }))
+  );
+
+  const stateRef = useRef({
+    phase: 'idle' as Phase,
+    mode: 'flick' as GameMode,
+    difficulty: 'pro' as Difficulty,
     score: 0,
     combo: 1,
     maxCombo: 1,
     hits: 0,
     shots: 0,
-    reactionTimes: [],
-    targets: [],
-    particles: [],
-    popups: [],
+    reactionTimes: [] as number[],
+    targets: [] as TargetNode[],
+    particles: [] as Particle[],
+    ripples: [] as Ripple[],
+    lasers: [] as LaserBeam[],
+    popups: [] as FloatingText[],
     nextId: 1,
     endTime: 0,
     lastSpawn: 0,
     coreHp: 100,
+    shake: 0,
+    overclockUntil: 0,
+    empReadyAt: 0,
     reactReadyAt: 0,
     reactRound: 0,
     reactWaiting: false,
@@ -148,7 +175,8 @@ export default function App() {
     const entry: LeaderboardEntry = {
       id: `${Date.now()}`,
       tag: (playerTagRef.current.trim() || 'PLY').toUpperCase().slice(0, 6),
-      mode,
+      mode: stateRef.current.mode,
+      difficulty: stateRef.current.difficulty,
       score: finalScore,
       accuracy: acc,
       avgMs: avg,
@@ -178,6 +206,48 @@ export default function App() {
     saveScore(st.score, st.hits, st.shots, st.reactionTimes);
   };
 
+  const triggerEmpShockwave = () => {
+    const st = stateRef.current;
+    const now = performance.now();
+    if (st.phase !== 'playing' || now < st.empReadyAt) return;
+    st.empReadyAt = now + 8000;
+    setEmpCharge(0);
+    st.shake = 10;
+    playShockwave(muted);
+    st.ripples.push({ x: 480, y: 300, r: 20, maxR: 520, life: 1, color: '#38bdf8' });
+
+    // Clear all non-heavy or damage all targets on screen
+    let cleared = 0;
+    const survivors: TargetNode[] = [];
+    for (const t of st.targets) {
+      if (t.kind === 'heavy' && t.hp > 1) {
+        t.hp -= 1;
+        survivors.push(t);
+      } else {
+        cleared += 1;
+        st.hits += 1;
+        st.score += 120 * st.combo;
+        st.popups.push({ x: t.x, y: t.y, text: `EMP +${120 * st.combo}`, color: '#38bdf8', life: 1 });
+        for (let p = 0; p < 10; p++) {
+          const ang = Math.random() * Math.PI * 2;
+          st.particles.push({
+            x: t.x,
+            y: t.y,
+            vx: Math.cos(ang) * 4,
+            vy: Math.sin(ang) * 4,
+            life: 1,
+            color: '#38bdf8',
+          });
+        }
+      }
+    }
+    st.targets = survivors;
+    if (cleared > 0) {
+      setHits(st.hits);
+      setScore(st.score);
+    }
+  };
+
   const startGame = (chosenMode: GameMode = mode) => {
     setMode(chosenMode);
     const now = performance.now();
@@ -185,6 +255,7 @@ export default function App() {
     const st = stateRef.current;
     st.phase = 'playing';
     st.mode = chosenMode;
+    st.difficulty = difficulty;
     st.score = 0;
     st.combo = 1;
     st.maxCombo = 1;
@@ -193,13 +264,18 @@ export default function App() {
     st.reactionTimes = [];
     st.targets = [];
     st.particles = [];
+    st.ripples = [];
+    st.lasers = [];
     st.popups = [];
     st.endTime = now + duration;
     st.lastSpawn = 0;
     st.coreHp = 100;
+    st.shake = 0;
+    st.overclockUntil = 0;
+    st.empReadyAt = now;
     st.reactRound = 0;
     st.reactWaiting = chosenMode === 'reaction';
-    st.reactReadyAt = now + 900 + Math.random() * 1600;
+    st.reactReadyAt = now + 900 + Math.random() * 1400;
 
     setScore(0);
     setCombo(1);
@@ -207,7 +283,8 @@ export default function App() {
     setHits(0);
     setShots(0);
     setAvgMs(0);
-    setCoreHp(100);
+    setOverclockLeft(0);
+    setEmpCharge(100);
     setTimeLeft(Math.round(duration / 1000));
     setReactionBanner('WAIT FOR CYAN SIGNAL...');
     setPhase('playing');
@@ -223,6 +300,18 @@ export default function App() {
     setShots(0);
   };
 
+  // Keyboard SPACE for EMP Shockwave
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.code === 'Space' && stateRef.current.phase === 'playing') {
+        e.preventDefault();
+        triggerEmpShockwave();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [muted]);
+
   // Main 60 FPS Canvas Loop
   useEffect(() => {
     let raf = 0;
@@ -234,10 +323,29 @@ export default function App() {
         if (ctx) {
           const W = canvas.width;
           const H = canvas.height;
+          ctx.save();
+
+          // Micro Screen Shake
+          if (st.shake > 0.2) {
+            ctx.translate((Math.random() - 0.5) * st.shake, (Math.random() - 0.5) * st.shake);
+            st.shake *= 0.85;
+          }
+
           ctx.clearRect(0, 0, W, H);
 
-          // Subtle esports grid
-          ctx.strokeStyle = 'rgba(56, 189, 248, 0.08)';
+          // Cyber-Starfield Backdrop
+          for (const star of starsRef.current) {
+            star.y += star.v;
+            if (star.y > H) {
+              star.y = 0;
+              star.x = Math.random() * W;
+            }
+            ctx.fillStyle = st.combo >= 4 ? 'rgba(250, 204, 21, 0.35)' : 'rgba(56, 189, 248, 0.35)';
+            ctx.fillRect(star.x, star.y, star.s, star.s);
+          }
+
+          // Subtle hex/grid
+          ctx.strokeStyle = st.overclockUntil > now ? 'rgba(250, 204, 21, 0.11)' : 'rgba(56, 189, 248, 0.08)';
           ctx.lineWidth = 1;
           for (let gx = 0; gx < W; gx += 48) {
             ctx.beginPath();
@@ -252,37 +360,99 @@ export default function App() {
             ctx.stroke();
           }
 
+          // Attract Mode ambient orbital rings when idle
+          if (st.phase === 'idle') {
+            for (let i = 0; i < 3; i++) {
+              const ang = now * 0.0008 + i * 2.1;
+              const ax = W / 2 + Math.cos(ang) * (150 + i * 55);
+              const ay = H / 2 + Math.sin(ang * 1.3) * (90 + i * 35);
+              ctx.beginPath();
+              ctx.arc(ax, ay, 18, 0, Math.PI * 2);
+              ctx.strokeStyle = 'rgba(56, 189, 248, 0.35)';
+              ctx.lineWidth = 2;
+              ctx.stroke();
+            }
+          }
+
           if (st.phase === 'playing') {
             const remMs = Math.max(0, st.endTime - now);
             setTimeLeft(Math.ceil(remMs / 1000));
+            setOverclockLeft(Math.max(0, Math.ceil((st.overclockUntil - now) / 1000)));
+            setEmpCharge(Math.min(100, Math.round(100 - Math.max(0, st.empReadyAt - now) / 80)));
+
             if (remMs <= 0 && st.mode !== 'reaction') {
               finishGame();
             }
 
-            // Spawn logic per mode
+            const speedMult = st.difficulty === 'challenger' ? 1.35 : st.difficulty === 'pro' ? 1.1 : 0.9;
+            const slowFactor = st.overclockUntil > now ? 0.55 : 1.0;
+
             if (st.mode === 'flick') {
-              if (st.targets.length < 3 && now - st.lastSpawn > 420) {
+              const spawnInterval = Math.round(420 / speedMult);
+              if (st.targets.length < 4 && now - st.lastSpawn > spawnInterval) {
                 st.lastSpawn = now;
-                const r = 24 + Math.random() * 12;
+                const roll = Math.random();
+                let kind: TargetKind = 'standard';
+                let r = 26;
+                let hp = 1;
+                let color = '#38bdf8';
+                let ttl = Math.round(2300 / speedMult);
+                let vx = 0;
+                let vy = 0;
+
+                if (roll < 0.09) {
+                  kind = 'overclock';
+                  r = 22;
+                  color = '#facc15';
+                  ttl = 2600;
+                } else if (roll < 0.14) {
+                  kind = 'nova';
+                  r = 22;
+                  color = '#a855f7';
+                  ttl = 2500;
+                } else if (roll < 0.32) {
+                  kind = 'dasher';
+                  r = 20;
+                  color = '#fbbf24';
+                  vx = (Math.random() - 0.5) * 3.4 * speedMult;
+                  vy = (Math.random() - 0.5) * 2.6 * speedMult;
+                  ttl = 1950;
+                } else if (roll < 0.45) {
+                  kind = 'heavy';
+                  r = 31;
+                  hp = 2;
+                  color = '#f43f5e';
+                  ttl = 2900;
+                }
+
                 st.targets.push({
                   id: st.nextId++,
-                  x: 60 + Math.random() * (W - 120),
-                  y: 60 + Math.random() * (H - 120),
+                  kind,
+                  x: 70 + Math.random() * (W - 140),
+                  y: 70 + Math.random() * (H - 140),
                   r,
-                  vx: 0,
-                  vy: 0,
+                  hp,
+                  maxHp: hp,
+                  vx,
+                  vy,
                   born: now,
-                  ttl: 2200,
-                  color: '#38bdf8',
+                  ttl,
+                  color,
                 });
+              }
+              for (const t of st.targets) {
+                t.x += t.vx * slowFactor;
+                t.y += t.vy * slowFactor;
+                if (t.x < 50 || t.x > W - 50) t.vx *= -1;
+                if (t.y < 50 || t.y > H - 50) t.vy *= -1;
               }
               st.targets = st.targets.filter((t) => now - t.born < t.ttl);
             } else if (st.mode === 'defense') {
-              // Draw central Cloud9 Core
               const cx = W / 2;
               const cy = H / 2;
+              // Pulsing Core Shield
               ctx.beginPath();
-              ctx.arc(cx, cy, 34, 0, Math.PI * 2);
+              ctx.arc(cx, cy, 38 + Math.sin(now * 0.008) * 3, 0, Math.PI * 2);
               ctx.fillStyle = st.coreHp > 40 ? 'rgba(56, 189, 248, 0.22)' : 'rgba(244, 63, 94, 0.28)';
               ctx.fill();
               ctx.lineWidth = 3;
@@ -293,38 +463,39 @@ export default function App() {
               ctx.textAlign = 'center';
               ctx.fillText(`CORE ${st.coreHp}%`, cx, cy + 5);
 
-              if (now - st.lastSpawn > 650) {
+              if (now - st.lastSpawn > Math.round(620 / speedMult)) {
                 st.lastSpawn = now;
                 const angle = Math.random() * Math.PI * 2;
-                const dist = Math.max(W, H) * 0.52;
+                const dist = Math.max(W, H) * 0.54;
                 const sx = cx + Math.cos(angle) * dist;
                 const sy = cy + Math.sin(angle) * dist;
-                const speed = 1.65 + (st.hits * 0.04);
+                const isHeavy = Math.random() < 0.22;
+                const spd = (1.6 + st.hits * 0.04) * speedMult;
                 st.targets.push({
                   id: st.nextId++,
+                  kind: isHeavy ? 'heavy' : 'standard',
                   x: sx,
                   y: sy,
-                  r: 22,
-                  vx: ((cx - sx) / dist) * speed,
-                  vy: ((cy - sy) / dist) * speed,
+                  r: isHeavy ? 27 : 21,
+                  hp: isHeavy ? 2 : 1,
+                  maxHp: isHeavy ? 2 : 1,
+                  vx: ((cx - sx) / dist) * spd,
+                  vy: ((cy - sy) / dist) * spd,
                   born: now,
-                  ttl: 10000,
-                  color: '#f97316',
+                  ttl: 12000,
+                  color: isHeavy ? '#f43f5e' : '#f97316',
                 });
               }
 
               const nextTargets: TargetNode[] = [];
               for (const t of st.targets) {
-                t.x += t.vx;
-                t.y += t.vy;
-                const d = Math.hypot(t.x - cx, t.y - cy);
-                if (d < 40) {
+                t.x += t.vx * slowFactor;
+                t.y += t.vy * slowFactor;
+                if (Math.hypot(t.x - cx, t.y - cy) < 42) {
                   st.coreHp = Math.max(0, st.coreHp - 20);
-                  setCoreHp(st.coreHp);
+                  st.shake = 12;
                   playMiss(muted);
-                  if (st.coreHp <= 0) {
-                    finishGame();
-                  }
+                  if (st.coreHp <= 0) finishGame();
                 } else {
                   nextTargets.push(t);
                 }
@@ -333,13 +504,16 @@ export default function App() {
             } else if (st.mode === 'reaction') {
               if (st.reactWaiting && now >= st.reactReadyAt) {
                 st.reactWaiting = false;
-                setReactionBanner('CLICK NOW!');
+                setReactionBanner('STRIKE NOW!');
                 st.targets = [
                   {
                     id: st.nextId++,
+                    kind: 'dasher',
                     x: 90 + Math.random() * (W - 180),
                     y: 90 + Math.random() * (H - 180),
                     r: 42,
+                    hp: 1,
+                    maxHp: 1,
                     vx: 0,
                     vy: 0,
                     born: now,
@@ -351,21 +525,70 @@ export default function App() {
             }
           }
 
-          // Draw Targets
-          for (const t of st.targets) {
+          // Draw Laser Tracer Beams
+          st.lasers = st.lasers.filter((l) => l.life > 0);
+          for (const l of st.lasers) {
+            ctx.globalAlpha = l.life;
+            ctx.strokeStyle = l.color;
+            ctx.lineWidth = 3 * l.life;
             ctx.beginPath();
-            ctx.arc(t.x, t.y, t.r, 0, Math.PI * 2);
-            ctx.fillStyle = `${t.color}33`;
-            ctx.fill();
+            ctx.moveTo(l.x1, l.y1);
+            ctx.lineTo(l.x2, l.y2);
+            ctx.stroke();
+          }
+          ctx.globalAlpha = 1;
+
+          // Draw Shockwave Ripples
+          st.ripples = st.ripples.filter((rp) => rp.life > 0);
+          for (const rp of st.ripples) {
+            rp.r += (rp.maxR - rp.r) * 0.16;
+            rp.life -= 0.045;
+            ctx.globalAlpha = Math.max(0, rp.life);
+            ctx.strokeStyle = rp.color;
             ctx.lineWidth = 3;
+            ctx.beginPath();
+            ctx.arc(rp.x, rp.y, rp.r, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+          ctx.globalAlpha = 1;
+
+          // Draw Stylized Targets & Drones
+          for (const t of st.targets) {
+            const pulse = 1 + Math.sin(now * 0.012 + t.id) * 0.06;
+            const rad = t.r * pulse;
+
+            // Outer aura
+            ctx.beginPath();
+            ctx.arc(t.x, t.y, rad, 0, Math.PI * 2);
+            ctx.fillStyle = `${t.color}30`;
+            ctx.fill();
+            ctx.lineWidth = t.kind === 'heavy' ? 4 : 2.5;
             ctx.strokeStyle = t.color;
             ctx.stroke();
 
-            // Inner bullseye ring
-            ctx.beginPath();
-            ctx.arc(t.x, t.y, t.r * 0.42, 0, Math.PI * 2);
-            ctx.fillStyle = '#ffffff';
-            ctx.fill();
+            if (t.kind === 'heavy') {
+              // Armor diamond overlay
+              ctx.beginPath();
+              ctx.moveTo(t.x, t.y - rad * 0.72);
+              ctx.lineTo(t.x + rad * 0.72, t.y);
+              ctx.lineTo(t.x, t.y + rad * 0.72);
+              ctx.lineTo(t.x - rad * 0.72, t.y);
+              ctx.closePath();
+              ctx.strokeStyle = t.hp > 1 ? '#ffffff' : '#fb7185';
+              ctx.lineWidth = 2;
+              ctx.stroke();
+            } else if (t.kind === 'overclock' || t.kind === 'nova') {
+              ctx.fillStyle = '#ffffff';
+              ctx.font = 'bold 10px Inter, sans-serif';
+              ctx.textAlign = 'center';
+              ctx.fillText(t.kind === 'overclock' ? '2X' : 'NOVA', t.x, t.y + 4);
+            } else {
+              // Bullseye center
+              ctx.beginPath();
+              ctx.arc(t.x, t.y, rad * 0.4, 0, Math.PI * 2);
+              ctx.fillStyle = '#ffffff';
+              ctx.fill();
+            }
           }
 
           // Particles
@@ -377,15 +600,15 @@ export default function App() {
             ctx.globalAlpha = Math.max(0, p.life);
             ctx.fillStyle = p.color;
             ctx.beginPath();
-            ctx.arc(p.x, p.y, 3, 0, Math.PI * 2);
+            ctx.arc(p.x, p.y, 3.2, 0, Math.PI * 2);
             ctx.fill();
           }
           ctx.globalAlpha = 1;
 
-          // Floating Score Popups
+          // Popups
           st.popups = st.popups.filter((fp) => fp.life > 0);
           for (const fp of st.popups) {
-            fp.y -= 1.1;
+            fp.y -= 1.25;
             fp.life -= 0.03;
             ctx.globalAlpha = Math.max(0, fp.life);
             ctx.fillStyle = fp.color;
@@ -394,13 +617,54 @@ export default function App() {
             ctx.fillText(fp.text, fp.x, fp.y);
           }
           ctx.globalAlpha = 1;
+
+          // Custom Esports Crosshair
+          if (st.phase === 'playing') {
+            const { x: mx, y: my } = mouseRef.current;
+            ctx.strokeStyle = st.overclockUntil > now ? '#facc15' : '#38bdf8';
+            ctx.lineWidth = 2;
+            if (crosshair === 'dot') {
+              ctx.beginPath();
+              ctx.arc(mx, my, 4, 0, Math.PI * 2);
+              ctx.fillStyle = '#38bdf8';
+              ctx.fill();
+            } else if (crosshair === 'ring') {
+              ctx.beginPath();
+              ctx.arc(mx, my, 12, 0, Math.PI * 2);
+              ctx.stroke();
+              ctx.fillRect(mx - 1.5, my - 1.5, 3, 3);
+            } else {
+              ctx.beginPath();
+              ctx.moveTo(mx - 10, my);
+              ctx.lineTo(mx - 4, my);
+              ctx.moveTo(mx + 4, my);
+              ctx.lineTo(mx + 10, my);
+              ctx.moveTo(mx, my - 10);
+              ctx.lineTo(mx, my - 4);
+              ctx.moveTo(mx, my + 4);
+              ctx.lineTo(mx, my + 10);
+              ctx.stroke();
+            }
+          }
+
+          ctx.restore();
         }
       }
       raf = requestAnimationFrame(loop);
     };
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
-  }, [muted]);
+  }, [muted, crosshair]);
+
+  const handleCanvasMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    mouseRef.current = {
+      x: ((e.clientX - rect.left) / rect.width) * canvas.width,
+      y: ((e.clientY - rect.top) / rect.height) * canvas.height,
+    };
+  };
 
   const handleCanvasClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const st = stateRef.current;
@@ -428,7 +692,7 @@ export default function App() {
     for (let i = st.targets.length - 1; i >= 0; i--) {
       const t = st.targets[i];
       const d = Math.hypot(mx - t.x, my - t.y);
-      if (d <= t.r + 4) {
+      if (d <= t.r + 5) {
         hitIdx = i;
         isCrit = d <= t.r * 0.45;
         break;
@@ -437,6 +701,22 @@ export default function App() {
 
     if (hitIdx >= 0) {
       const target = st.targets[hitIdx];
+      st.lasers.push({
+        x1: 480,
+        y1: st.mode === 'defense' ? 300 : 590,
+        x2: target.x,
+        y2: target.y,
+        life: 1,
+        color: isCrit ? '#facc15' : target.color,
+      });
+
+      target.hp -= isCrit && target.kind === 'heavy' ? 2 : 1;
+      if (target.hp > 0) {
+        playHit(muted, false, st.combo);
+        st.popups.push({ x: target.x, y: target.y - 12, text: 'ARMOR CRACK!', color: '#fb7185', life: 0.9 });
+        return;
+      }
+
       st.targets.splice(hitIdx, 1);
       const reactMs = Math.round(now - target.born);
       st.reactionTimes.push(reactMs);
@@ -444,35 +724,54 @@ export default function App() {
       st.combo = Math.min(5, st.combo + 1);
       st.maxCombo = Math.max(st.maxCombo, st.combo);
 
-      const pts = (isCrit ? 150 : 100) * st.combo;
+      const ocMult = st.overclockUntil > now ? 2 : 1;
+      const basePts = target.kind === 'dasher' ? 250 : target.kind === 'heavy' ? 200 : isCrit ? 150 : 100;
+      const pts = basePts * st.combo * ocMult;
       st.score += pts;
 
-      setHits(st.hits);
-      setCombo(st.combo);
-      setMaxCombo(st.maxCombo);
-      setScore(st.score);
-      setAvgMs(Math.round(st.reactionTimes.reduce((a, b) => a + b, 0) / st.reactionTimes.length));
-      playHit(muted, isCrit, st.combo);
+      if (target.kind === 'overclock') {
+        st.overclockUntil = now + 5000;
+        playPowerup(muted);
+        st.popups.push({ x: target.x, y: target.y - 16, text: 'OVERCLOCK 2X!', color: '#facc15', life: 1.2 });
+      } else if (target.kind === 'nova') {
+        playShockwave(muted);
+        st.shake = 9;
+        st.ripples.push({ x: target.x, y: target.y, r: 20, maxR: 460, life: 1, color: '#a855f7' });
+        st.hits += st.targets.length;
+        st.score += st.targets.length * 150 * st.combo;
+        st.targets = [];
+        st.popups.push({ x: target.x, y: target.y - 16, text: 'NOVA CLEAR!', color: '#c084fc', life: 1.2 });
+      } else {
+        playHit(muted, isCrit, st.combo);
+        if (isCrit) st.shake = Math.max(st.shake, 4);
+        st.popups.push({
+          x: target.x,
+          y: target.y - 14,
+          text: isCrit ? `+${pts} CRIT!` : `+${pts}`,
+          color: isCrit ? '#facc15' : '#38bdf8',
+          life: 1,
+        });
+      }
 
-      for (let p = 0; p < 14; p++) {
+      st.ripples.push({ x: target.x, y: target.y, r: target.r, maxR: target.r * 2.5, life: 0.8, color: target.color });
+      for (let p = 0; p < 16; p++) {
         const ang = Math.random() * Math.PI * 2;
-        const spd = 1.5 + Math.random() * 4;
+        const spd = 1.6 + Math.random() * 4.5;
         st.particles.push({
           x: target.x,
           y: target.y,
           vx: Math.cos(ang) * spd,
           vy: Math.sin(ang) * spd,
           life: 1,
-          color: isCrit ? '#facc15' : '#38bdf8',
+          color: isCrit ? '#facc15' : target.color,
         });
       }
-      st.popups.push({
-        x: target.x,
-        y: target.y - 14,
-        text: isCrit ? `+${pts} CRIT!` : `+${pts}`,
-        color: isCrit ? '#facc15' : '#38bdf8',
-        life: 1,
-      });
+
+      setHits(st.hits);
+      setCombo(st.combo);
+      setMaxCombo(st.maxCombo);
+      setScore(st.score);
+      setAvgMs(Math.round(st.reactionTimes.reduce((a, b) => a + b, 0) / st.reactionTimes.length));
 
       if (st.mode === 'reaction') {
         st.reactRound += 1;
@@ -480,7 +779,7 @@ export default function App() {
           finishGame();
         } else {
           st.reactWaiting = true;
-          st.reactReadyAt = now + 700 + Math.random() * 1400;
+          st.reactReadyAt = now + 650 + Math.random() * 1400;
           setReactionBanner(`${reactMs} ms! NEXT SIGNAL SOON...`);
         }
       }
@@ -493,10 +792,12 @@ export default function App() {
   };
 
   const accuracy = shots > 0 ? Math.round((hits / shots) * 100) : 100;
+  const speedScore = avgMs > 0 ? Math.max(20, Math.min(100, Math.round(125 - avgMs / 4.5))) : 75;
+  const comboScore = Math.min(100, maxCombo * 20);
 
   return (
     <div className="min-h-screen bg-[#060a14] text-slate-100 flex flex-col">
-      {/* Booth Header */}
+      {/* Header */}
       <header className="border-b border-slate-800/80 bg-[#0b1120]/90 backdrop-blur px-5 py-3">
         <div className="max-w-[1440px] mx-auto flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
@@ -507,16 +808,39 @@ export default function App() {
               <div className="flex items-center gap-2">
                 <h1 className="text-lg font-extrabold tracking-tight text-white">Skyline Reflex</h1>
                 <span className="px-2 py-0.5 text-[11px] font-semibold rounded-full bg-sky-500/15 text-sky-300 border border-sky-500/30">
-                  OFFLINE BOOTH ARCADE
+                  OVERDRIVE BOOTH EDITION
                 </span>
+                {overclockLeft > 0 && (
+                  <span className="px-2 py-0.5 text-[11px] font-bold rounded-full bg-amber-500/20 text-amber-300 border border-amber-400/40 animate-pulse">
+                    OVERCLOCK 2X ({overclockLeft}s)
+                  </span>
+                )}
               </div>
               <p className="text-xs text-slate-400">
-                Zero-Latency 60 FPS Aim, Reaction & Core Defense Challenge • Local Kiosk Leaderboard
+                Armored Drones • Power-Ups • SPACE EMP Shockwave • Offline Booth Leaderboard
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={difficulty}
+              onChange={(e) => setDifficulty(e.target.value as Difficulty)}
+              className="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200"
+            >
+              <option value="standard">Standard</option>
+              <option value="pro">Pro Speed</option>
+              <option value="challenger">Challenger</option>
+            </select>
+            <select
+              value={crosshair}
+              onChange={(e) => setCrosshair(e.target.value as CrosshairStyle)}
+              className="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200"
+            >
+              <option value="cross">Crosshair: Cross</option>
+              <option value="dot">Crosshair: Dot</option>
+              <option value="ring">Crosshair: Ring</option>
+            </select>
             <input
               type="text"
               maxLength={6}
@@ -535,14 +859,12 @@ export default function App() {
             <button
               onClick={() => setMuted(!muted)}
               className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
-              title="Toggle Sound"
             >
               {muted ? <VolumeX className="w-4 h-4 text-rose-400" /> : <Volume2 className="w-4 h-4 text-sky-400" />}
             </button>
             <button
               onClick={() => setKioskMode(!kioskMode)}
               className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
-              title="Toggle Kiosk Focus"
             >
               <Maximize2 className="w-4 h-4 text-sky-400" />
             </button>
@@ -551,9 +873,8 @@ export default function App() {
       </header>
 
       <main className="max-w-[1440px] w-full mx-auto px-5 py-5 flex-1 grid grid-cols-1 lg:grid-cols-12 gap-5">
-        {/* Left/Center Arena */}
+        {/* Arena */}
         <section className={`${kioskMode ? 'lg:col-span-12' : 'lg:col-span-8'} flex flex-col gap-4`}>
-          {/* Mode Selector + Live HUD */}
           <div className="bg-[#0d1424] border border-slate-800 rounded-2xl p-3 flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap gap-2">
               {[
@@ -568,9 +889,7 @@ export default function App() {
                     key={m.id}
                     onClick={() => startGame(m.id as GameMode)}
                     className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition cursor-pointer ${
-                      active
-                        ? 'bg-sky-500 text-slate-950'
-                        : 'bg-slate-900 text-slate-300 hover:bg-slate-800 border border-slate-800'
+                      active ? 'bg-sky-500 text-slate-950' : 'bg-slate-900 text-slate-300 hover:bg-slate-800 border border-slate-800'
                     }`}
                   >
                     <Icon className="w-3.5 h-3.5" />
@@ -582,8 +901,19 @@ export default function App() {
 
             <div className="flex items-center gap-4 text-xs font-mono">
               <span>SCORE <strong className="text-sky-400 text-sm">{score}</strong></span>
-              <span>COMBO <strong className="text-amber-400 text-sm">x{combo}</strong></span>
+              <span>COMBO <strong className={combo >= 4 ? 'text-amber-300 text-sm' : 'text-amber-400 text-sm'}>x{combo}</strong></span>
               <span>ACC <strong className="text-emerald-400 text-sm">{accuracy}%</strong></span>
+              <button
+                onClick={triggerEmpShockwave}
+                disabled={empCharge < 100 || phase !== 'playing'}
+                className={`px-2 py-1 rounded-lg text-[11px] font-bold border ${
+                  empCharge >= 100 && phase === 'playing'
+                    ? 'bg-cyan-500/20 border-cyan-400 text-cyan-300 cursor-pointer'
+                    : 'bg-slate-900 border-slate-800 text-slate-500'
+                }`}
+              >
+                EMP [SPACE] {empCharge}%
+              </button>
               {mode === 'reaction' ? (
                 <span>AVG <strong className="text-cyan-300 text-sm">{avgMs}ms</strong></span>
               ) : (
@@ -592,14 +922,26 @@ export default function App() {
             </div>
           </div>
 
-          {/* Interactive 60 FPS Canvas */}
-          <div className="relative bg-[#050811] border border-slate-800 rounded-2xl overflow-hidden aspect-[16/10] shadow-2xl">
+          <div
+            className={`relative bg-[#050811] rounded-2xl overflow-hidden aspect-[16/10] shadow-2xl border-2 transition ${
+              overclockLeft > 0
+                ? 'border-amber-400 shadow-amber-500/20'
+                : combo >= 4
+                ? 'border-purple-500/70'
+                : 'border-slate-800'
+            }`}
+          >
             <canvas
               ref={canvasRef}
               width={960}
               height={600}
+              onMouseMove={handleCanvasMove}
               onClick={handleCanvasClick}
-              className="w-full h-full cursor-crosshair block"
+              onContextMenu={(e) => {
+                e.preventDefault();
+                triggerEmpShockwave();
+              }}
+              className={`w-full h-full block ${phase === 'playing' ? 'cursor-none' : 'cursor-crosshair'}`}
             />
 
             {phase === 'playing' && mode === 'reaction' && (
@@ -609,44 +951,52 @@ export default function App() {
             )}
 
             {phase === 'idle' && (
-              <div className="absolute inset-0 bg-slate-950/80 backdrop-blur-sm flex flex-col items-center justify-center p-6 text-center space-y-4">
-                <div className="px-3 py-1 rounded-full bg-sky-500/15 border border-sky-500/30 text-sky-300 text-xs font-bold">
-                  BOOTH READY • NO TUTORIAL NEEDED
+              <div className="absolute inset-0 bg-slate-950/75 backdrop-blur-xs flex flex-col items-center justify-center p-6 text-center space-y-4">
+                <div className="px-3 py-1 rounded-full bg-sky-500/15 border border-sky-500/30 text-sky-300 text-xs font-bold flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5" />
+                  BOOTH READY • CLICK TARGETS • [SPACE] EMP SHOCKWAVE
                 </div>
-                <h2 className="text-3xl font-extrabold text-white">Test Your Esports Reflexes</h2>
-                <p className="text-sm text-slate-300 max-w-md">
-                  Enter your 3-letter player tag above, pick a mode, and beat the booth high score in 30 seconds.
+                <h2 className="text-3xl font-extrabold text-white">Skyline Reflex: Overdrive</h2>
+                <p className="text-xs text-slate-300 max-w-lg">
+                  Hit cyan drones, crack armored diamonds, snag <strong>2X OVERCLOCK</strong> & <strong>NOVA</strong> orbs, and press <strong>SPACE</strong> to unleash an EMP shockwave.
                 </p>
                 <button
                   onClick={() => startGame(mode)}
                   className="flex items-center gap-2 px-7 py-3.5 rounded-2xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-extrabold text-sm shadow-xl shadow-sky-500/25 cursor-pointer"
                 >
                   <Play className="w-4 h-4 fill-current" />
-                  START {mode.toUpperCase()} RUN
+                  START {mode.toUpperCase()} ({difficulty.toUpperCase()})
                 </button>
               </div>
             )}
 
             {phase === 'summary' && (
-              <div className="absolute inset-0 bg-slate-950/88 backdrop-blur-sm flex flex-col items-center justify-center p-6 text-center space-y-4">
+              <div className="absolute inset-0 bg-slate-950/90 backdrop-blur-sm flex flex-col items-center justify-center p-6 text-center space-y-4">
                 <span className="px-3 py-1 rounded-full bg-amber-500/20 border border-amber-400/40 text-amber-300 text-xs font-extrabold">
                   RANK ACHIEVED: {computeRank(score)}
                 </span>
                 <div className="text-5xl font-black text-sky-400">{score.toLocaleString()}</div>
-                <div className="grid grid-cols-3 gap-4 text-xs bg-slate-900/90 border border-slate-800 rounded-xl px-6 py-3">
-                  <div>
-                    <div className="text-slate-400">ACCURACY</div>
-                    <div className="text-base font-bold text-emerald-400">{accuracy}%</div>
-                  </div>
-                  <div>
-                    <div className="text-slate-400">MAX COMBO</div>
-                    <div className="text-base font-bold text-amber-400">x{maxCombo}</div>
-                  </div>
-                  <div>
-                    <div className="text-slate-400">AVG REACTION</div>
-                    <div className="text-base font-bold text-cyan-300">{avgMs ? `${avgMs} ms` : '—'}</div>
-                  </div>
+
+                {/* 4-Axis Performance Breakdown */}
+                <div className="w-full max-w-md bg-slate-900/90 border border-slate-800 rounded-xl p-4 space-y-2 text-left text-xs">
+                  {[
+                    { label: 'Precision', val: accuracy, col: '#22c55e' },
+                    { label: 'Reflex Speed', val: speedScore, col: '#38bdf8' },
+                    { label: 'Combo Mastery', val: comboScore, col: '#facc15' },
+                    { label: 'Consistency', val: Math.round((accuracy + speedScore) / 2), col: '#a855f7' },
+                  ].map((b) => (
+                    <div key={b.label}>
+                      <div className="flex justify-between mb-0.5">
+                        <span className="text-slate-300">{b.label}</span>
+                        <span className="font-bold text-white">{b.val}/100</span>
+                      </div>
+                      <div className="h-1.5 bg-slate-800 rounded-full overflow-hidden">
+                        <div className="h-full rounded-full" style={{ width: `${b.val}%`, backgroundColor: b.col }} />
+                      </div>
+                    </div>
+                  ))}
                 </div>
+
                 <div className="flex gap-3">
                   <button
                     onClick={() => startGame(mode)}
@@ -666,7 +1016,7 @@ export default function App() {
           </div>
         </section>
 
-        {/* Right: Offline Booth Top-10 Leaderboard */}
+        {/* Leaderboard */}
         {!kioskMode && (
           <aside className="lg:col-span-4 bg-[#0d1424] border border-slate-800 rounded-2xl p-4 flex flex-col justify-between">
             <div>
@@ -703,7 +1053,9 @@ export default function App() {
                       <div>
                         <div className="font-bold text-white">
                           {row.tag}{' '}
-                          <span className="text-[10px] font-normal text-sky-400 uppercase">• {row.mode}</span>
+                          <span className="text-[10px] font-normal text-sky-400 uppercase">
+                            • {row.mode} ({row.difficulty})
+                          </span>
                         </div>
                         <div className="text-[10px] text-slate-400">
                           {row.rank} • {row.accuracy}% acc {row.avgMs ? `• ${row.avgMs}ms` : ''}
@@ -717,7 +1069,7 @@ export default function App() {
             </div>
 
             <div className="mt-4 pt-3 border-t border-slate-800 text-[11px] text-slate-400">
-              Scores persist locally via browser storage with zero Wi-Fi required for event booth reliability.
+              Offline booth persistence enabled — zero Wi-Fi required for live event queues.
             </div>
           </aside>
         )}
