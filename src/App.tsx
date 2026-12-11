@@ -77,6 +77,8 @@ export default function App() {
   const [mode, setMode] = useState<GameMode>('flick');
   const [phase, setPhase] = useState<Phase>('idle');
   const [playerTag, setPlayerTag] = useState('PLY');
+  const playerTagRef = useRef('PLY');
+  playerTagRef.current = playerTag;
   const [muted, setMuted] = useState(false);
   const [kioskMode, setKioskMode] = useState(false);
 
@@ -145,7 +147,7 @@ export default function App() {
     const avg = reacts.length > 0 ? Math.round(reacts.reduce((a, b) => a + b, 0) / reacts.length) : 0;
     const entry: LeaderboardEntry = {
       id: `${Date.now()}`,
-      tag: (playerTag.trim() || 'PLY').toUpperCase().slice(0, 6),
+      tag: (playerTagRef.current.trim() || 'PLY').toUpperCase().slice(0, 6),
       mode,
       score: finalScore,
       accuracy: acc,
@@ -153,11 +155,13 @@ export default function App() {
       rank: computeRank(finalScore),
       ts: Date.now(),
     };
-    const next = [...leaderboard, entry].sort((a, b) => b.score - a.score).slice(0, 10);
-    setLeaderboard(next);
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-    } catch {}
+    setLeaderboard((prev) => {
+      const next = [...prev, entry].sort((a, b) => b.score - a.score).slice(0, 10);
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+      } catch {}
+      return next;
+    });
   };
 
   const finishGame = () => {
